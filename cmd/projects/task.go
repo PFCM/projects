@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -109,15 +110,19 @@ type Claim struct {
 	At time.Time `json:"at"`
 }
 
-func readTask(path string) (Task, error) {
+func readTaskFromFile(path string) (Task, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Task{}, err
 	}
 	defer f.Close()
+	return readTask(f)
+}
+
+func readTask(r io.Reader) (Task, error) {
 	var (
 		t   Task
-		dec = jsontext.NewDecoder(f)
+		dec = jsontext.NewDecoder(r)
 	)
 	if err := json.UnmarshalDecode(dec, &t); err != nil {
 		return Task{}, err
@@ -128,7 +133,6 @@ func readTask(path string) (Task, error) {
 		}
 		return Task{}, err
 	}
-	// TODO: more thorough validation
 	if t.Status == TaskStatusUnknown {
 		return Task{}, errors.New("no status provided")
 	}
@@ -143,11 +147,109 @@ func readTasks(dir string) ([]Task, error) {
 	}
 	var tasks []Task
 	for _, path := range paths {
-		t, err := readTask(path)
+		t, err := readTaskFromFile(path)
 		if err != nil {
 			return nil, err
 		}
 		tasks = append(tasks, t)
 	}
 	return tasks, nil
+}
+
+// task is the actual "task" command.
+func task(dir string) error {
+	switch a := flag.Arg(1); a {
+	case "add":
+		fs := flag.NewFlagSet("task add", flag.ExitOnError)
+		stdinFlag := fs.Bool("stdin", false, "read the task as JSON from stdin")
+		prefixFlag := fs.String("prefix", "T", "`prefix` for the new task's ID")
+		fs.Parse(flag.Args()[2:])
+
+		var r io.Reader
+		if *stdinFlag {
+			r = os.Stdin
+		} else {
+			return errors.New("not yet")
+		}
+		t, err := addTask(dir, r, *prefixFlag)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("added task %s: %s\n", t.ID, t.Title)
+		return nil
+	default:
+		return fmt.Errorf("unknown command: task %q", a)
+	}
+}
+
+func addTask(dir string, r io.Reader, prefix string) (Task, error) {
+	newTask, err := readTask(r)
+	if err != nil {
+		return Task{}, err
+	}
+
+	if newTask.Title == "" {
+		return Task{}, errors.New("title must be provided")
+	}
+	if newTask.Goal == "" {
+		return Task{}, errors.New("goal must be provided")
+	}
+	if len(newTask.References) == 0 {
+		return Task{}, errors.New("references must be provided")
+	}
+	if len(newTask.Criteria) == 0 {
+		return Task{}, errors.New("criteria must be provided")
+	}
+	if len(newTask.Expectations) == 0 {
+		return Task{}, errors.New("expectations must be provided")
+	}
+
+	tasks, err := readTasks(dir)
+	if err != nil {
+		return Task{}, err
+	}
+	newTask.ID = nextID(prefix, tasks)
+	if err := os.MkdirAll(filepath.Join(dir, "tasks", newTask.ID), 0755); err != nil {
+		return Task{}, err
+	}
+
+	for _, bid := range newTask.BlockedBy {
+		// TODO: not n**2 maybe
+		found := false
+		for _, t := range tasks {
+			if t.ID == bid {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return Task{}, fmt.Errorf("blocked-by %q: does not exist", bid)
+		}
+	}
+
+	f, err := os.Create(filepath.Join(dir, "tasks", newTask.ID, "task.json"))
+	if err != nil {
+		return Task{}, err
+	}
+	if err := json.MarshalEncode(jsontext.NewEncoder(f), newTask); err != nil {
+		return Task{}, err
+	}
+	if err := f.Close(); err != nil {
+		return Task{}, err
+	}
+	return newTask, nil
+}
+
+func nextID(prefix string, tasks []Task) string {
+	highest := -1
+	for _, t := range tasks {
+		p, n := splitID(t.ID)
+		if p != prefix {
+			continue
+		}
+		if n > highest {
+			highest = n
+		}
+	}
+	return fmt.Sprintf("%s%d", prefix, highest+1)
 }

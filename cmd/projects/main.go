@@ -37,6 +37,10 @@ func main() {
 		if err := overview(*dirFlag); err != nil {
 			fatalf("%v\n", err)
 		}
+	case "task":
+		if err := task(*dirFlag); err != nil {
+			fatalf("%v\n", err)
+		}
 	default:
 		fatalf("unknown command %q\n", cmd)
 	}
